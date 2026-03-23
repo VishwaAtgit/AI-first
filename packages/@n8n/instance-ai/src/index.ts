@@ -88,4 +88,5 @@ export type {
 	InstanceAiWorkspaceService,
 	ProjectSummary,
 	FolderSummary,
+	ServiceProxyConfig,
 } from './types';

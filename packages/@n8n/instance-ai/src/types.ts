@@ -572,7 +572,17 @@ export interface InstanceAiMemoryConfig {
 // ── Model configuration ─────────────────────────────────────────────────────
 
 /** Model identifier: plain string for built-in providers, or object for OpenAI-compatible endpoints. */
-export type ModelConfig = string | { id: `${string}/${string}`; url: string; apiKey?: string };
+export type ModelConfig =
+	| string
+	| { id: `${string}/${string}`; url: string; apiKey?: string; headers?: Record<string, string> };
+
+/** Configuration for routing requests through an AI service proxy (LangSmith tracing, Brave Search, etc.). */
+export interface ServiceProxyConfig {
+	/** Proxy endpoint, e.g. '{baseUrl}/langsmith' or '{baseUrl}/brave-search' */
+	apiUrl: string;
+	/** Auth headers to include in proxied requests */
+	headers: Record<string, string>;
+}
 
 // ── Background task spawning ─────────────────────────────────────────────────
 
@@ -646,6 +656,8 @@ export interface OrchestrationContext {
 	sendCorrectionToTask?: (taskId: string, correction: string) => void;
 	/** Report a verification verdict to the deterministic workflow loop controller */
 	reportVerificationVerdict?: (verdict: VerificationResult) => Promise<WorkflowLoopAction>;
+	/** When provided, LangSmith traces are routed through a proxy instead of direct */
+	tracingConfig?: ServiceProxyConfig;
 	/** Read a work item's build outcome from workflow loop storage */
 	getWorkItemBuildOutcome?: (workItemId: string) => Promise<WorkflowBuildOutcome | undefined>;
 	/** Update a work item's build outcome in workflow loop storage */
@@ -669,4 +681,6 @@ export interface CreateInstanceAgentOptions {
 	workspace?: Workspace;
 	/** When true, all tools are loaded eagerly (no ToolSearchProcessor). Workaround for Mastra bug where toModelOutput is not called for deferred tools. */
 	disableDeferredTools?: boolean;
+	/** When provided, LangSmith traces are routed through a proxy instead of direct. */
+	tracingConfig?: ServiceProxyConfig;
 }

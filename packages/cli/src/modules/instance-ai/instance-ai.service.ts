@@ -33,6 +33,7 @@ import type {
 	OrchestrationContext,
 	SandboxConfig,
 	SpawnBackgroundTaskOptions,
+	ServiceProxyConfig,
 	VerificationResult,
 	WorkflowBuildOutcome,
 	WorkflowLoopState,
@@ -40,6 +41,9 @@ import type {
 } from '@n8n/instance-ai';
 import { setSchemaBaseDirs } from '@n8n/workflow-sdk';
 import { nanoid } from 'nanoid';
+
+import { AiService } from '@/services/ai.service';
+import { Push } from '@/push';
 
 import { buildAgentTreeFromEvents } from './agent-tree-builder';
 import { AgentTreeSnapshotStorage } from './agent-tree-snapshot';
@@ -53,6 +57,7 @@ import { MastraIterationLogStorage } from './iteration-log-storage';
 import { MastraTaskStorage } from './task-storage';
 import { TypeORMCompositeStore } from './storage/typeorm-composite-store';
 import { InstanceAiCompactionService } from './compaction.service';
+import { InstanceAiThreadRepository } from './repositories/instance-ai-thread.repository';
 import { WorkflowLoopStorage } from './workflow-loop-storage';
 
 interface ActiveRun {
@@ -184,6 +189,9 @@ export class InstanceAiService {
 		private readonly settingsService: InstanceAiSettingsService,
 		private readonly compositeStore: TypeORMCompositeStore,
 		private readonly compactionService: InstanceAiCompactionService,
+		private readonly aiService: AiService,
+		private readonly push: Push,
+		private readonly threadRepo: InstanceAiThreadRepository,
 	) {
 		this.instanceAiConfig = globalConfig.instanceAi;
 		const editorBaseUrl = globalConfig.editorBaseUrl || `http://localhost:${globalConfig.port}`;
@@ -275,9 +283,106 @@ export class InstanceAiService {
 		}
 	}
 
-	/** Build model config: plain string for built-in providers, object for custom endpoints. */
+	/**
+	 * Fetch a fresh proxy auth token and return the client + Authorization headers.
+	 * Each caller gets a unique token (separate nanoid) for audit tracking.
+	 */
+	private async getProxyAuth(user: User) {
+		const client = await this.aiService.getClient();
+		const token = await client.getBuilderApiProxyToken(
+			{ id: user.id },
+			{ userMessageId: nanoid() },
+		);
+		return {
+			client,
+			headers: { Authorization: `${token.tokenType} ${token.accessToken}` },
+		};
+	}
+
+	/**
+	 * Build model config. When the AI service proxy is enabled, returns a config
+	 * that routes LLM calls through the proxy with fresh auth headers.
+	 * Otherwise returns the direct model config from user/admin settings.
+	 */
 	private async resolveModel(user: User): Promise<ModelConfig> {
+		if (this.aiService.isProxyEnabled()) {
+			const { client, headers } = await this.getProxyAuth(user);
+			const modelName = await this.settingsService.resolveModelName(user);
+			return {
+				id: `anthropic/${modelName}` as `${string}/${string}`,
+				url: client.getApiProxyBaseUrl() + '/anthropic',
+				apiKey: 'proxy-managed',
+				headers,
+			};
+		}
 		return await this.settingsService.resolveModelConfig(user);
+	}
+
+	/** Build tracing config when proxy is enabled. */
+	private async resolveTracingConfig(user: User): Promise<ServiceProxyConfig | undefined> {
+		if (!this.aiService.isProxyEnabled()) return undefined;
+		const { client, headers } = await this.getProxyAuth(user);
+		return { apiUrl: client.getApiProxyBaseUrl() + '/langsmith', headers };
+	}
+
+	/** Build search proxy config when proxy is enabled. */
+	private async resolveSearchProxyConfig(user: User): Promise<ServiceProxyConfig | undefined> {
+		if (!this.aiService.isProxyEnabled()) return undefined;
+		const { client, headers } = await this.getProxyAuth(user);
+		return { apiUrl: client.getApiProxyBaseUrl() + '/brave-search', headers };
+	}
+
+	/**
+	 * Count one credit for the first completed orchestrator run in a thread.
+	 * Subsequent messages in the same thread are free.
+	 * The flag is persisted in the thread's metadata column so it survives restarts.
+	 *
+	 * Note: There is a small theoretical race window between reading the thread
+	 * and saving creditCounted=true. Given same-thread concurrent completions are
+	 * extremely unlikely, this is acceptable without an atomic DB update.
+	 */
+	private async countCreditsIfFirst(user: User, threadId: string, runId: string): Promise<void> {
+		if (!this.aiService.isProxyEnabled()) return;
+
+		const thread = await this.threadRepo.findOneBy({ id: threadId });
+		if (!thread) return;
+		if (thread.metadata?.creditCounted) return;
+
+		try {
+			const { client, headers: authHeaders } = await this.getProxyAuth(user);
+			const info = await client.markBuilderSuccess({ id: user.id }, authHeaders);
+			if (info) {
+				thread.metadata = { ...thread.metadata, creditCounted: true };
+				await this.threadRepo.save(thread);
+				this.push.sendToUsers(
+					{
+						type: 'updateInstanceAiCredits',
+						data: { creditsQuota: info.creditsQuota, creditsClaimed: info.creditsClaimed },
+					},
+					[user.id],
+				);
+			}
+		} catch (err) {
+			this.logger.warn('Failed to count Instance AI credits', {
+				error: getErrorMessage(err),
+				threadId,
+				runId,
+			});
+		}
+	}
+
+	/** Whether the AI service proxy is enabled for credit counting. */
+	isProxyEnabled(): boolean {
+		return this.aiService.isProxyEnabled();
+	}
+
+	/** Get current credit usage from the AI service proxy. */
+	async getCredits(user: User): Promise<{ creditsQuota: number; creditsClaimed: number }> {
+		if (!this.aiService.isProxyEnabled()) {
+			return { creditsQuota: -1, creditsClaimed: 0 };
+		}
+		const client = await this.aiService.getClient();
+		return await client.getBuilderInstanceCredits({ id: user.id });
 	}
 
 	isEnabled(): boolean {
@@ -600,7 +705,12 @@ export class InstanceAiService {
 				!localGatewayDisabled && !userGateway?.isConnected && this.isLocalFilesystemAvailable()
 					? this.getLocalFsProvider()
 					: undefined;
-			const context = this.adapterService.createContext(user, localFilesystemService);
+			const searchProxyConfig = await this.resolveSearchProxyConfig(user);
+			const context = this.adapterService.createContext(
+				user,
+				localFilesystemService,
+				searchProxyConfig,
+			);
 			if (!localGatewayDisabled && userGateway?.isConnected) {
 				context.localMcpServer = userGateway;
 			}
@@ -619,6 +729,7 @@ export class InstanceAiService {
 
 			const modelId = await this.resolveModel(user);
 			const titleModel = typeof modelId === 'string' ? modelId : modelId.id;
+			const tracingConfig = await this.resolveTracingConfig(user);
 
 			const memoryConfig = {
 				storage: this.compositeStore,
@@ -724,6 +835,7 @@ export class InstanceAiService {
 				builderSandboxFactory: this.builderSandboxFactory,
 				nodeDefinitionDirs: nodeDefDirs.length > 0 ? nodeDefDirs : undefined,
 				domainContext: context,
+				tracingConfig,
 			};
 
 			const agent = await createInstanceAgent({
@@ -735,6 +847,7 @@ export class InstanceAiService {
 				memory,
 				workspace: sandboxEntry?.workspace,
 				disableDeferredTools: true,
+				tracingConfig,
 			});
 
 			// Compact older conversation history into a summary (best-effort, non-blocking on failure)
@@ -859,6 +972,9 @@ export class InstanceAiService {
 					agentId: ORCHESTRATOR_AGENT_ID,
 					payload: { status: 'completed' },
 				});
+
+				// Count credits on first completed run per thread
+				await this.countCreditsIfFirst(user, threadId, runId);
 			}
 
 			// Save agent tree snapshot for session restore
