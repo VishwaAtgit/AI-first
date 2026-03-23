@@ -11,7 +11,7 @@ export class OAuthClient extends WithTimestamps {
 	@Column({ type: 'varchar', primary: true })
 	id: string;
 
-	@Column({ type: String })
+	@Column({ type: String, length: 255 })
 	name: string;
 
 	@JsonColumn()

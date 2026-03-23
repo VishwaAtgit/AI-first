@@ -1,10 +1,12 @@
 import { testDb } from '@n8n/backend-test-utils';
 import type { User } from '@n8n/db';
+import { Container } from '@n8n/di';
 
 import { createOwner } from '@test-integration/db/users';
 import { setupTestServer } from '@test-integration/utils';
 
 import { SUPPORTED_SCOPES } from '../mcp-oauth-service';
+import { McpSettingsService } from '../mcp.settings.service';
 
 const testServer = setupTestServer({ modules: ['mcp'], endpointGroups: ['mcp'] });
 
@@ -16,6 +18,8 @@ beforeAll(async () => {
 
 afterEach(async () => {
 	await testDb.truncate(['OAuthClient', 'AuthorizationCode', 'AccessToken', 'RefreshToken']);
+	// Re-enable MCP after each test to avoid leaking state
+	await Container.get(McpSettingsService).setEnabled(true);
 });
 
 describe('GET /.well-known/oauth-authorization-server', () => {
@@ -331,5 +335,105 @@ describe('OAuth Discovery - Cross-validation', () => {
 		const protectedResourceScopes = protectedResourceResponse.body.scopes_supported;
 
 		expect(authServerScopes).toEqual(protectedResourceScopes);
+	});
+});
+
+describe('MCP enabled guard', () => {
+	test('should return 403 on /mcp-oauth/register when MCP is disabled', async () => {
+		await Container.get(McpSettingsService).setEnabled(false);
+
+		const response = await testServer.restlessAgent.post('/mcp-oauth/register').send({
+			client_name: 'Test Client',
+			redirect_uris: ['https://example.com/callback'],
+			grant_types: ['authorization_code'],
+			token_endpoint_auth_method: 'none',
+		});
+
+		expect(response.statusCode).toBe(403);
+		expect(response.body.error).toBe('MCP access is disabled');
+	});
+
+	test('should return 403 on /mcp-oauth/token when MCP is disabled', async () => {
+		await Container.get(McpSettingsService).setEnabled(false);
+
+		const response = await testServer.restlessAgent.post('/mcp-oauth/token').send({
+			grant_type: 'authorization_code',
+			code: 'test-code',
+			client_id: 'test-client',
+		});
+
+		expect(response.statusCode).toBe(403);
+		expect(response.body.error).toBe('MCP access is disabled');
+	});
+
+	test('should return 403 on /mcp-oauth/revoke when MCP is disabled', async () => {
+		await Container.get(McpSettingsService).setEnabled(false);
+
+		const response = await testServer.restlessAgent.post('/mcp-oauth/revoke').send({
+			token: 'test-token',
+			client_id: 'test-client',
+		});
+
+		expect(response.statusCode).toBe(403);
+		expect(response.body.error).toBe('MCP access is disabled');
+	});
+
+	test('should allow /mcp-oauth/register when MCP is enabled', async () => {
+		await Container.get(McpSettingsService).setEnabled(true);
+
+		const response = await testServer.restlessAgent.post('/mcp-oauth/register').send({
+			client_name: 'Test Client',
+			redirect_uris: ['https://example.com/callback'],
+			grant_types: ['authorization_code'],
+			token_endpoint_auth_method: 'none',
+		});
+
+		expect(response.statusCode).toBe(201);
+	});
+});
+
+describe('Client registration input validation', () => {
+	test('should reject client_name exceeding 255 characters', async () => {
+		const response = await testServer.restlessAgent.post('/mcp-oauth/register').send({
+			client_name: 'A'.repeat(256),
+			redirect_uris: ['https://example.com/callback'],
+			grant_types: ['authorization_code'],
+			token_endpoint_auth_method: 'none',
+		});
+
+		expect(response.statusCode).toBeGreaterThanOrEqual(400);
+	});
+
+	test('should reject more than 10 redirect_uris', async () => {
+		const response = await testServer.restlessAgent.post('/mcp-oauth/register').send({
+			client_name: 'Test Client',
+			redirect_uris: Array.from({ length: 11 }, (_, i) => `https://example${i}.com/callback`),
+			grant_types: ['authorization_code'],
+			token_endpoint_auth_method: 'none',
+		});
+
+		expect(response.statusCode).toBeGreaterThanOrEqual(400);
+	});
+
+	test('should reject redirect_uri exceeding 2048 characters', async () => {
+		const response = await testServer.restlessAgent.post('/mcp-oauth/register').send({
+			client_name: 'Test Client',
+			redirect_uris: [`https://example.com/${'a'.repeat(2048)}`],
+			grant_types: ['authorization_code'],
+			token_endpoint_auth_method: 'none',
+		});
+
+		expect(response.statusCode).toBeGreaterThanOrEqual(400);
+	});
+
+	test('should accept valid client registration within limits', async () => {
+		const response = await testServer.restlessAgent.post('/mcp-oauth/register').send({
+			client_name: 'A'.repeat(255),
+			redirect_uris: Array.from({ length: 10 }, (_, i) => `https://example${i}.com/callback`),
+			grant_types: ['authorization_code'],
+			token_endpoint_auth_method: 'none',
+		});
+
+		expect(response.statusCode).toBe(201);
 	});
 });

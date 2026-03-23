@@ -22,6 +22,11 @@ import { OAuthSessionService } from './oauth-session.service';
 
 export const SUPPORTED_SCOPES = ['tool:listWorkflows', 'tool:getWorkflowDetails'];
 
+const MAX_CLIENT_NAME_LENGTH = 255;
+const MAX_REDIRECT_URIS = 10;
+const MAX_REDIRECT_URI_LENGTH = 2048;
+const MAX_REGISTERED_CLIENTS = 500;
+
 /**
  * OAuth 2.1 server implementation for MCP
  * Implements MCP SDK OAuthServerProvider interface for client registration, authorization, and token management
@@ -64,6 +69,34 @@ export class McpOAuthService implements OAuthServerProvider {
 			registerClient: async (
 				client: OAuthClientInformationFull,
 			): Promise<OAuthClientInformationFull> => {
+				// Validate input field lengths to prevent storage abuse
+				if (client.client_name && client.client_name.length > MAX_CLIENT_NAME_LENGTH) {
+					throw new Error(
+						`client_name exceeds maximum length of ${MAX_CLIENT_NAME_LENGTH} characters`,
+					);
+				}
+
+				if (client.redirect_uris) {
+					if (client.redirect_uris.length > MAX_REDIRECT_URIS) {
+						throw new Error(`redirect_uris exceeds maximum count of ${MAX_REDIRECT_URIS}`);
+					}
+					for (const uri of client.redirect_uris) {
+						if (uri.length > MAX_REDIRECT_URI_LENGTH) {
+							throw new Error(
+								`redirect_uri exceeds maximum length of ${MAX_REDIRECT_URI_LENGTH} characters`,
+							);
+						}
+					}
+				}
+
+				// Enforce global client registration cap
+				const clientCount = await this.oauthClientRepository.count();
+				if (clientCount >= MAX_REGISTERED_CLIENTS) {
+					throw new Error(
+						`Maximum number of registered clients (${MAX_REGISTERED_CLIENTS}) reached`,
+					);
+				}
+
 				try {
 					await this.oauthClientRepository.insert({
 						id: client.client_id,
