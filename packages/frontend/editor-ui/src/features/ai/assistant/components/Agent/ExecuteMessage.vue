@@ -27,6 +27,8 @@ import type { WorkflowValidationIssue } from '@/Interface';
 interface Emits {
 	/** Emitted when workflow execution completes */
 	workflowExecuted: [];
+	/** Emitted when user clicks "Execute with mock data" follow-up */
+	executeWithMockData: [];
 }
 
 const emit = defineEmits<Emits>();
@@ -126,9 +128,41 @@ function getNodeTypeByName(nodeName: string) {
 
 const showUnpinSection = computed(
 	() =>
-		builderStore.isCodeBuilder &&
+		(builderStore.isCodeBuilder || builderStore.pinDataApplied) &&
 		builderStore.hasTodosHiddenByPinnedData &&
 		builderStore.hasHadSuccessfulExecution,
+);
+
+const showFollowUps = computed(() => builderStore.hasDeferredPinData);
+
+const isExecutionBlocked = computed(
+	() => hasValidationIssues.value || builderStore.hasNoCreditsRemaining,
+);
+
+const hasPinDataApplied = computed(
+	() => Object.keys(workflowDocumentStore.value?.pinData ?? {}).length > 0,
+);
+
+const showPostExecutionFollowUps = computed(
+	() => builderStore.pinDataApplied && !builderStore.hasDeferredPinData,
+);
+
+const followUpsTitle = computed(() =>
+	i18n.baseText('aiAssistant.builder.followUps.title' as BaseTextKey),
+);
+const executeWithMockDataLabel = computed(() =>
+	i18n.baseText('aiAssistant.builder.followUps.executeWithMockData' as BaseTextKey),
+);
+const pinDataToggleLabel = computed(() =>
+	hasPinDataApplied.value
+		? i18n.baseText('aiAssistant.builder.followUps.unpinTestData' as BaseTextKey)
+		: i18n.baseText('aiAssistant.builder.followUps.repinTestData' as BaseTextKey),
+);
+const executeAndRefineLabel = computed(() =>
+	i18n.baseText('aiAssistant.builder.followUps.executeAndRefine' as BaseTextKey),
+);
+const executeWithConfiguredDataLabel = computed(() =>
+	i18n.baseText('aiAssistant.builder.followUps.executeWithConfiguredData' as BaseTextKey),
 );
 
 function onUnpinAll() {
@@ -136,7 +170,21 @@ function onUnpinAll() {
 	builderStore.trackWorkflowBuilderJourney('user_clicked_unpin_all');
 }
 
+function onTogglePinData() {
+	if (hasPinDataApplied.value) {
+		onUnpinAll();
+	} else {
+		builderStore.applyGeneratedPinData();
+	}
+}
+
+function onExecuteWithMockData() {
+	builderStore.trackWorkflowBuilderJourney('user_clicked_run_with_test_data');
+	emit('executeWithMockData');
+}
+
 async function onExecute() {
+	if (isExecutionBlocked.value) return;
 	await execute(() => emit('workflowExecuted'));
 }
 
@@ -224,11 +272,14 @@ watch(hasValidationIssues, (hasIssues, hadIssues) => {
 		<template v-else-if="triggerNodes.length > 0">
 			<p :class="$style.noIssuesMessage">
 				{{
-					builderStore.hasTodosHiddenByPinnedData
+					builderStore.hasTodosHiddenByPinnedData || builderStore.pinDataApplied
 						? i18n.baseText('aiAssistant.builder.executeMessage.noIssuesWithPinData')
 						: i18n.baseText('aiAssistant.builder.executeMessage.noIssues')
 				}}
-				<N8nTooltip v-if="builderStore.hasTodosHiddenByPinnedData" placement="top">
+				<N8nTooltip
+					v-if="builderStore.hasTodosHiddenByPinnedData || builderStore.pinDataApplied"
+					placement="top"
+				>
 					<template #content>
 						{{ i18n.baseText('aiAssistant.builder.executeMessage.unpinTooltip') }}
 					</template>
@@ -237,9 +288,9 @@ watch(hasValidationIssues, (hasIssues, hadIssues) => {
 			</p>
 		</template>
 
-		<!-- Execution Button -->
+		<!-- Execution Button (hidden when follow-ups are shown instead) -->
 		<N8nTooltip
-			v-if="triggerNodes.length > 0"
+			v-if="triggerNodes.length > 0 && !showFollowUps && !showPostExecutionFollowUps"
 			:disabled="!hasValidationIssues"
 			:content="executeButtonTooltip"
 			placement="left"
@@ -261,8 +312,8 @@ watch(hasValidationIssues, (hasIssues, hadIssues) => {
 			/>
 		</N8nTooltip>
 
-		<!-- Unpin All Section -->
-		<div v-if="showUnpinSection" :class="$style.unpinSection">
+		<!-- Unpin All Section (hidden when post-execution follow-ups provide the same actions) -->
+		<div v-if="showUnpinSection && !showPostExecutionFollowUps" :class="$style.unpinSection">
 			<N8nButton
 				type="secondary"
 				size="medium"
@@ -279,6 +330,78 @@ watch(hasValidationIssues, (hasIssues, hadIssues) => {
 					<N8nIcon icon="circle-help" size="small" :class="$style.infoIcon" />
 				</N8nTooltip>
 			</span>
+		</div>
+
+		<!-- Pre-execution Follow-ups -->
+		<div v-if="showFollowUps" :class="$style.followUpsSection">
+			<span :class="$style.followUpsTitle">
+				{{ followUpsTitle }}
+			</span>
+			<div
+				:class="$style.followUpItem"
+				role="button"
+				tabindex="0"
+				data-test-id="follow-up-execute-with-mock-data"
+				@click="onExecuteWithMockData"
+				@keydown.enter="onExecuteWithMockData"
+			>
+				<N8nIcon :class="$style.followUpIcon" icon="flask-conical" :size="14" />
+				<span :class="$style.followUpText">
+					{{ executeWithMockDataLabel }}
+				</span>
+			</div>
+			<N8nTooltip :disabled="!isExecutionBlocked" :content="executeButtonTooltip" placement="left">
+				<div
+					:class="[$style.followUpItem, { [$style.followUpItemDisabled]: isExecutionBlocked }]"
+					role="button"
+					:tabindex="isExecutionBlocked ? -1 : 0"
+					:aria-disabled="isExecutionBlocked"
+					data-test-id="follow-up-execute-with-configured-data"
+					@click="onExecute"
+					@keydown.enter="onExecute"
+				>
+					<N8nIcon :class="$style.followUpIcon" icon="play" :size="14" />
+					<span :class="$style.followUpText">
+						{{ executeWithConfiguredDataLabel }}
+					</span>
+				</div>
+			</N8nTooltip>
+		</div>
+
+		<!-- Post-execution Follow-ups -->
+		<div v-if="showPostExecutionFollowUps" :class="$style.followUpsSection">
+			<span :class="$style.followUpsTitle">
+				{{ followUpsTitle }}
+			</span>
+			<div
+				:class="$style.followUpItem"
+				role="button"
+				tabindex="0"
+				data-test-id="follow-up-toggle-pin-data"
+				@click="onTogglePinData"
+				@keydown.enter="onTogglePinData"
+			>
+				<N8nIcon :class="$style.followUpIcon" icon="pin" :size="14" />
+				<span :class="$style.followUpText">
+					{{ pinDataToggleLabel }}
+				</span>
+			</div>
+			<N8nTooltip :disabled="!isExecutionBlocked" :content="executeButtonTooltip" placement="left">
+				<div
+					:class="[$style.followUpItem, { [$style.followUpItemDisabled]: isExecutionBlocked }]"
+					role="button"
+					:tabindex="isExecutionBlocked ? -1 : 0"
+					:aria-disabled="isExecutionBlocked"
+					data-test-id="follow-up-execute-and-refine"
+					@click="onExecute"
+					@keydown.enter="onExecute"
+				>
+					<N8nIcon :class="$style.followUpIcon" icon="play" :size="14" />
+					<span :class="$style.followUpText">
+						{{ executeAndRefineLabel }}
+					</span>
+				</div>
+			</N8nTooltip>
 		</div>
 	</div>
 </template>
@@ -355,5 +478,51 @@ watch(hasValidationIssues, (hasIssues, hadIssues) => {
 .infoIcon {
 	color: var(--color--text--tint-1);
 	cursor: help;
+}
+
+.followUpsSection {
+	display: flex;
+	flex-direction: column;
+	border-top: var(--border);
+	padding-top: var(--spacing--xs);
+}
+
+.followUpsTitle {
+	font-size: var(--font-size--md);
+	font-weight: var(--font-weight--bold);
+	line-height: 1.45;
+	color: var(--color--text);
+	margin-bottom: var(--spacing--2xs);
+}
+
+.followUpItem {
+	display: flex;
+	align-items: center;
+	padding: var(--spacing--4xs) 0;
+	cursor: pointer;
+	color: var(--color--text);
+
+	&:hover {
+		color: var(--color--primary);
+	}
+}
+
+.followUpItemDisabled {
+	cursor: not-allowed;
+	opacity: 0.5;
+
+	&:hover {
+		color: var(--color--text);
+	}
+}
+
+.followUpIcon {
+	margin-right: var(--spacing--2xs);
+	flex-shrink: 0;
+	color: var(--color--text--tint-1);
+}
+
+.followUpText {
+	font-size: var(--font-size--sm);
 }
 </style>
