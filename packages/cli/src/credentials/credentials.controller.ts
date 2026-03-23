@@ -7,29 +7,29 @@ import {
 import { LicenseState, Logger } from '@n8n/backend-common';
 import { GlobalConfig } from '@n8n/config';
 import {
-	SharedCredentials,
-	ProjectRelationRepository,
-	SharedCredentialsRepository,
 	AuthenticatedRequest,
+	ProjectRelationRepository,
+	SharedCredentials,
+	SharedCredentialsRepository,
 } from '@n8n/db';
 import {
+	Body,
 	Delete,
 	Get,
 	Licensed,
+	Param,
 	Patch,
 	Post,
-	Put,
-	RestController,
 	ProjectScope,
-	Body,
-	Param,
+	Put,
 	Query,
+	RestController,
 } from '@n8n/decorators';
 import { hasGlobalScope, PROJECT_OWNER_ROLE_SLUG } from '@n8n/permissions';
 // eslint-disable-next-line n8n-local-rules/misplaced-n8n-typeorm-import
 import { In } from '@n8n/typeorm';
-import { deepCopy } from 'n8n-workflow';
 import type { ICredentialDataDecryptedObject } from 'n8n-workflow';
+import { deepCopy } from 'n8n-workflow';
 import { z } from 'zod';
 
 import { CredentialsFinderService } from './credentials-finder.service';
@@ -41,11 +41,14 @@ import { ForbiddenError } from '@/errors/response-errors/forbidden.error';
 import { NotFoundError } from '@/errors/response-errors/not-found.error';
 import { EventService } from '@/events/event.service';
 import { listQueryMiddleware } from '@/middlewares';
+import { createBranchWriteAccessMiddleware } from '@/modules/source-control.ee/middleware/branch-write-access.middleware';
 import { userHasScopes } from '@/permissions.ee/check-access';
 import { CredentialRequest } from '@/requests';
 import { NamingService } from '@/services/naming.service';
 import { UserManagementMailer } from '@/user-management/email';
 import * as utils from '@/utils';
+
+const branchWriteAccess = createBranchWriteAccessMiddleware('credentials');
 
 @RestController('/credentials')
 export class CredentialsController {
@@ -173,7 +176,7 @@ export class CredentialsController {
 		return await this.credentialsService.test(req.user.id, mergedCredentials);
 	}
 
-	@Post('/')
+	@Post('/', { middlewares: [branchWriteAccess] })
 	async createCredentials(
 		req: AuthenticatedRequest,
 		_: Response,
@@ -202,7 +205,7 @@ export class CredentialsController {
 		return newCredential;
 	}
 
-	@Patch('/:credentialId')
+	@Patch('/:credentialId', { middlewares: [branchWriteAccess] })
 	@ProjectScope('credential:update')
 	async updateCredentials(req: CredentialRequest.Update) {
 		const {
@@ -286,7 +289,7 @@ export class CredentialsController {
 		return { ...rest, scopes };
 	}
 
-	@Delete('/:credentialId')
+	@Delete('/:credentialId', { middlewares: [branchWriteAccess] })
 	@ProjectScope('credential:delete')
 	async deleteCredentials(req: CredentialRequest.Delete) {
 		const { credentialId } = req.params;
@@ -319,7 +322,7 @@ export class CredentialsController {
 	}
 
 	@Licensed('feat:sharing')
-	@Put('/:credentialId/share')
+	@Put('/:credentialId/share', { middlewares: [branchWriteAccess] })
 	async shareCredentials(req: CredentialRequest.Share) {
 		const { credentialId } = req.params;
 		const { shareWithIds } = req.body;
@@ -411,7 +414,7 @@ export class CredentialsController {
 		});
 	}
 
-	@Put('/:credentialId/transfer')
+	@Put('/:credentialId/transfer', { middlewares: [branchWriteAccess] })
 	@ProjectScope('credential:move')
 	async transfer(req: CredentialRequest.Transfer) {
 		const body = z.object({ destinationProjectId: z.string() }).parse(req.body);

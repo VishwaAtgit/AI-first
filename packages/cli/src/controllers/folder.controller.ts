@@ -7,18 +7,18 @@ import {
 } from '@n8n/api-types';
 import { AuthenticatedRequest } from '@n8n/db';
 import {
-	Post,
-	RestController,
-	ProjectScope,
 	Body,
-	Get,
-	Patch,
 	Delete,
-	Query,
-	Put,
-	Param,
+	Get,
 	Licensed,
 	Middleware,
+	Param,
+	Patch,
+	Post,
+	ProjectScope,
+	Put,
+	Query,
+	RestController,
 } from '@n8n/decorators';
 import { NextFunction, Response } from 'express';
 import { UserError } from 'n8n-workflow';
@@ -27,9 +27,12 @@ import { FolderNotFoundError } from '@/errors/folder-not-found.error';
 import { BadRequestError } from '@/errors/response-errors/bad-request.error';
 import { InternalServerError } from '@/errors/response-errors/internal-server.error';
 import { NotFoundError } from '@/errors/response-errors/not-found.error';
+import { createBranchWriteAccessMiddleware } from '@/modules/source-control.ee/middleware/branch-write-access.middleware';
 import { FolderService } from '@/services/folder.service';
-import { EnterpriseWorkflowService } from '@/workflows/workflow.service.ee';
 import { ProjectService } from '@/services/project.service.ee';
+import { EnterpriseWorkflowService } from '@/workflows/workflow.service.ee';
+
+const branchWriteAccess = createBranchWriteAccessMiddleware('folders');
 
 @RestController('/projects/:projectId/folders')
 export class ProjectController {
@@ -55,7 +58,7 @@ export class ProjectController {
 		}
 	}
 
-	@Post('/')
+	@Post('/', { middlewares: [branchWriteAccess] })
 	@ProjectScope('folder:create')
 	@Licensed('feat:folders')
 	async createFolder(
@@ -120,7 +123,7 @@ export class ProjectController {
 		}
 	}
 
-	@Patch('/:folderId')
+	@Patch('/:folderId', { middlewares: [branchWriteAccess] })
 	@ProjectScope('folder:update')
 	@Licensed('feat:folders')
 	async updateFolder(
@@ -142,7 +145,7 @@ export class ProjectController {
 		}
 	}
 
-	@Delete('/:folderId')
+	@Delete('/:folderId', { middlewares: [branchWriteAccess] })
 	@ProjectScope('folder:delete')
 	@Licensed('feat:folders')
 	async deleteFolder(
@@ -201,7 +204,7 @@ export class ProjectController {
 		}
 	}
 
-	@Put('/:folderId/transfer')
+	@Put('/:folderId/transfer', { middlewares: [branchWriteAccess] })
 	@ProjectScope('folder:move')
 	@Licensed('feat:folders')
 	async transferFolderToProject(
